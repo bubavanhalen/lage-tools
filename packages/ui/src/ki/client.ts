@@ -99,7 +99,7 @@ async function once(req: KiRequest, o: SendOpts, timeout: number): Promise<Omit<
       headers: {
         "content-type": "application/json",
         "x-api-key": o.key,
-        "anthropic-version": "2023-06-01",
+        "anthropic-version": "2026-10-21",
         "anthropic-dangerous-direct-browser-access": "true",
       },
       body: JSON.stringify(kiApiBody(req, o.model)),
@@ -121,6 +121,7 @@ async function once(req: KiRequest, o: SendOpts, timeout: number): Promise<Omit<
   if (!res.ok) throw errorOf(res.status, j);
   if (!j || typeof j !== "object" || !Array.isArray((j as { content?: unknown }).content)) throw new KiError("antwort");
   const r = readKiResponse(j, req);
+  if (r.stopReason === "refusal" || r.stopReason === "schema_enforcement_failed") throw new KiError("antwort");
   if (req.tool && r.toolInput === undefined) throw new KiError("antwort");
   if (!req.tool && !r.text) throw new KiError("antwort");
   const model = (j as { model?: unknown }).model;
@@ -146,10 +147,10 @@ export function errorOf(status: number, j: unknown): KiError {
   return new KiError("anfrage", status, msg);
 }
 
-/** Schlüssel prüfen: kleinster möglicher Aufruf (wenige Einheiten) */
+/** Schlüssel prüfen: kleinster möglicher Aufruf (mit Platz für Adaptive Thinking bei niedrigem Aufwand) */
 export async function kiTestKey(key: string, model: string, signal?: AbortSignal): Promise<{ ms: number; inTok?: number; outTok?: number }> {
   const req: KiRequest = {
-    purpose: "meldung", system: "Antworte nur mit: ok", max_tokens: 5,
+    purpose: "meldung", system: "Antworte nur mit: ok", max_tokens: 1024, effort: "low",
     messages: [{ role: "user", content: [{ type: "text", text: "Test" }] }],
     disclosure: { summary: "Test", items: ["das Wort «Test»"] },
   };

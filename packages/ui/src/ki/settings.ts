@@ -15,13 +15,13 @@ const CONSENT = "lt-ki-consent:";
 
 export type KiModelChoice = "standard" | "genauer" | "schneller";
 
-const IDS: Record<KiModelChoice, string> = { standard: "claude-sonnet-5-5", genauer: "claude-opus-5-5", schneller: "claude-haiku-5-5" };
+const IDS: Record<KiModelChoice, string> = { standard: "claude-sonnet-5-6", genauer: "claude-opus-5-6", schneller: "claude-haiku-5-5" };
 const TEXT: Record<KiModelChoice, string> = {
   standard: "schnell und günstig – für fast alles, auch Fotos",
   genauer: "liest schwierige Handschrift besser, dauert länger, kostet mehr",
   schneller: "am schnellsten und günstigsten – für kurze Texte, weniger genau",
 };
-/** Modelle (Anthropic, Stand Okt 2026) mit Klartext; Preise für die Schätzung aus dem Kern */
+/** Modelle (Anthropic, Stand Dez 2026) mit Klartext; Preise für die Schätzung aus dem Kern */
 export const KI_MODELS: Record<KiModelChoice, { id: string; label: string; text: string }> = Object.fromEntries(
   (Object.keys(IDS) as KiModelChoice[]).map((k) => {
     const m = CORE_MODELS.find((x) => x.id === IDS[k]);
@@ -29,7 +29,10 @@ export const KI_MODELS: Record<KiModelChoice, { id: string; label: string; text:
   }),
 ) as Record<KiModelChoice, { id: string; label: string; text: string }>;
 export const KI_MODEL_ORDER: KiModelChoice[] = ["standard", "genauer", "schneller"];
-export const modelLabel = (id: string) => Object.values(KI_MODELS).find((m) => id.startsWith(m.id))?.label ?? id;
+export const modelLabel = (id: string) =>
+  Object.values(KI_MODELS).find((m) => id.startsWith(m.id))?.label
+  ?? Object.values(KI_MODELS).find((m) => id.startsWith(m.id.replace(/-\d+(?:-\d+)?$/, "-")))?.label
+  ?? id;
 
 const isDev = (): boolean => { try { return !!(import.meta as { env?: { DEV?: boolean } }).env?.DEV; } catch { return false; } };
 

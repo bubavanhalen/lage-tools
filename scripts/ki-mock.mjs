@@ -133,10 +133,11 @@ createServer(async (req, res) => {
   const tool = body.tool_choice?.name ?? body.tools?.[0]?.name ?? "text";
   console.log(`${new Date().toISOString().slice(11, 19)} ${body.model ?? "?"} ${tool}${hasImage(body) ? " +Bild" : ""} · Fall ${fall} · ${raw.length} Zeichen`);
 
-  if (req.headers["anthropic-version"] !== "2023-06-01") return send(res, 400, apiError("invalid_request_error", "anthropic-version header is required"), origin);
+  if (req.headers["anthropic-version"] !== "2026-10-21" && req.headers["anthropic-version"] !== "2023-06-01") return send(res, 400, apiError("invalid_request_error", "anthropic-version header is required"), origin);
   if (origin && req.headers["anthropic-dangerous-direct-browser-access"] !== "true") return send(res, 401, apiError("authentication_error", "CORS requests must set 'anthropic-dangerous-direct-browser-access' header"), origin);
   if (!key || fall === "ungueltig" || fall === "401") return send(res, 401, apiError("authentication_error", "invalid x-api-key"), origin);
   if (!body.model || !Number.isInteger(body.max_tokens) || !Array.isArray(body.messages) || !body.messages.length) return send(res, 400, apiError("invalid_request_error", "model, max_tokens and messages are required"), origin);
+  if (/^claude-(?:sonnet|opus)-5-[56]\b/.test(String(body.model)) && (body.tool_choice?.type === "tool" || body.tool_choice?.type === "any")) return send(res, 400, apiError("invalid_request_error", 'tool_choice: type "tool" and "any" are not supported for this model.'), origin);
   if (body.tools && body.tool_choice?.type === "tool" && !body.tools.some((t) => t.name === body.tool_choice.name)) return send(res, 400, apiError("invalid_request_error", "tool_choice names unknown tool"), origin);
 
   await sleep(hasImage(body) ? 1800 : 700 + Math.random() * 500);
@@ -152,7 +153,7 @@ createServer(async (req, res) => {
   const inTok = units(String(body.system ?? "") + text) + (hasImage(body) ? 1600 : 0);
   const base = { id: "msg_mock_" + Math.random().toString(36).slice(2, 12), type: "message", role: "assistant", model: body.model, stop_sequence: null };
   if (fall === "junk") return send(res, 200, { ...base, content: [{ type: "text", text: "Ich kann das nicht lesen." }], stop_reason: "end_turn", usage: { input_tokens: inTok, output_tokens: 8 } }, origin);
-  if (body.max_tokens <= 10) return send(res, 200, { ...base, content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: inTok, output_tokens: 1 } }, origin);
+  if (body.max_tokens <= 10 || /^antworte nur mit:\s*ok$/i.test(String(body.system ?? "").trim())) return send(res, 200, { ...base, content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: inTok, output_tokens: 1 } }, origin);
   if (body.tools?.length) {
     const input = tool === "meldungen_erkannt" ? handschrift(text) : tool === "meldung" ? meldung(text) : {};
     return send(res, 200, { ...base, content: [{ type: "tool_use", id: "toolu_mock_1", name: tool, input }], stop_reason: "tool_use", usage: { input_tokens: inTok, output_tokens: units(JSON.stringify(input)) } }, origin);
