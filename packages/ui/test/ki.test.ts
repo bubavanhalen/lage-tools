@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { demoExercise, KI_PURPOSE_LABEL, type Attachment, type Exercise } from "@lage/core";
 import { commitTexts } from "../src/commit";
-import { addKiLog, kiBase, kiConsented, kiPdfNote, setKiConsent } from "../src/ki/settings";
+import { addKiLog, kiBase, kiConsented, kiPdfNote, modelLabel, setKiConsent } from "../src/ki/settings";
 import { initialRows, pqDoubt } from "../src/batchRows";
 
 // KI in der Oberfläche: Einwilligung pro Gerät, Basis-URL, Herkunft «KI», Vermerk im PDF – nur fiktive Daten (Raum Bern)
@@ -77,10 +77,17 @@ describe("Herkunft KI", () => {
     expect(n).not.toMatch(/geprüft/);
     // gelöschte zählen nicht; Protokoll dieses Geräts ergänzt
     ex.events![1]!.deleted = true;
-    addKiLog(ex.id, { at: "2030-05-15T07:30:00Z", purpose: "lagebericht", model: "claude-sonnet-5-5", chars: 100, ms: 900, ok: true });
+    addKiLog(ex.id, { at: "2030-05-15T07:30:00Z", purpose: "lagebericht", model: "claude-sonnet-5-6", chars: 100, ms: 900, ok: true });
     const m = kiPdfNote(ex, KI_PURPOSE_LABEL)!;
     expect(m).toContain("1 Meldung aus einem KI-Vorschlag");
     expect(m).toContain("auf diesem Gerät verwendet für: Lagebericht entwerfen (1×)");
+  });
+  it("modelLabel erkennt aktuelle 5.6- und ältere 5.5-Protokolleinträge", () => {
+    expect(modelLabel("claude-sonnet-5-6")).toBe("Standard");
+    expect(modelLabel("claude-opus-5-6")).toBe("Genauer");
+    expect(modelLabel("claude-haiku-5-5")).toBe("Schneller");
+    expect(modelLabel("claude-sonnet-5-5")).toBe("Standard");
+    expect(modelLabel("claude-opus-5-5")).toBe("Genauer");
   });
 });
 

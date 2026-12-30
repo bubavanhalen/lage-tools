@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  KI_LIMITS, KI_MAX_TOKENS, KI_MODELS, analyzeJournal, analyzeRedCoas, buildCoaExplainRequest, buildHandwritingRequest,
+  KI_EFFORT, KI_LIMITS, KI_MAX_TOKENS, KI_MODELS, analyzeJournal, analyzeRedCoas, buildCoaExplainRequest, buildHandwritingRequest,
   buildHintExplainRequest, buildLageberichtRequest, buildMeldungRequest, compactNames, demoExercise, demoFeldSheet,
   estimateKiCost, estimateKiInputUnits, eventLine, kiApiBody, kiBaseAllowed, kiEnabled, kiPreviewParts, kiPreviewText, lostUncertainty, lastPosition, maskCoordinates,
   parseExplainResponse, parseHandwritingResponse, parseLageberichtResponse, parseMeldung, parseMeldungResponse,
@@ -45,9 +45,12 @@ describe("Datensparsamkeit (alle Anfragen)", () => {
   const { ex, hints, coas, reqs } = allRequests();
   const json = reqs.map((r) => JSON.stringify(r));
 
-  it("alle Zwecke vertreten, max_tokens je Zweck", () => {
+  it("alle Zwecke vertreten, max_tokens und effort je Zweck", () => {
     expect(new Set(reqs.map((r) => r.purpose))).toEqual(new Set(["handschrift", "meldung", "hinweis", "lagerot", "lagebericht"]));
-    for (const r of reqs) expect(r.max_tokens).toBe(KI_MAX_TOKENS[r.purpose]);
+    for (const r of reqs) {
+      expect(r.max_tokens).toBe(KI_MAX_TOKENS[r.purpose]);
+      expect(r.effort).toBe(KI_EFFORT[r.purpose]);
+    }
   });
   it("keine Meldungs-, Hinweis- oder Möglichkeits-IDs", () => {
     const ids = [...ex.events!.map((e) => e.id), ...hints.map((h) => h.id), ...coas.map((c) => c.id)];
@@ -487,22 +490,37 @@ describe("API-Hilfen", () => {
   const meld = buildMeldungRequest("H02 sieht 1 Fz", ctxOf(ex));
   const lb = buildLageberichtRequest(ctxOf(ex), { hints: [], coas: [] });
 
-  it("kiApiBody: Werkzeug erzwungen bzw. ohne Werkzeug", () => {
-    const b = kiApiBody(meld, "claude-sonnet-5-5");
-    expect(b).toMatchObject({ model: "claude-sonnet-5-5", max_tokens: KI_MAX_TOKENS.meldung, system: meld.system, tool_choice: { type: "tool", name: "meldung" } });
-    expect((b.tools as unknown[]).length).toBe(1);
+  it("kiApiBody: striktes Werkzeug mit tool_choice auto bzw. ohne Werkzeug", () => {
+    const b = kiApiBody(meld, "claude-sonnet-5-6");
+    expect(b).toMatchObject({
+      model: "claude-sonnet-5-6",
+      max_tokens: KI_MAX_TOKENS.meldung,
+      output_config: { effort: KI_EFFORT.meldung },
+      system: meld.system,
+      tool_choice: { type: "auto" },
+    });
+    const tools = b.tools as Array<{ strict?: boolean; input_schema?: { additionalProperties?: boolean } }>;
+    expect(tools).toHaveLength(1);
+    expect(tools[0]!.strict).toBe(true);
+    expect(tools[0]!.input_schema?.additionalProperties).toBe(false);
     const b2 = kiApiBody(lb, "claude-haiku-5-5");
     expect(b2.tools).toBeUndefined();
     expect(b2.tool_choice).toBeUndefined();
-    expect(Object.keys(b2).sort()).toEqual(["max_tokens", "messages", "model", "system"]);
+    expect(b2.output_config).toEqual({ effort: KI_EFFORT.lagebericht });
+    expect(Object.keys(b2).sort()).toEqual(["max_tokens", "messages", "model", "output_config", "system"]);
   });
-  it("readKiResponse: Werkzeug-Eingabe, Text, abgeschnitten, Verbrauch", () => {
+  it("readKiResponse: Werkzeug-Eingabe, Thinking-Blöcke, Text, abgeschnitten, Schema-Fehler, Verbrauch", () => {
     const r = readKiResponse({
-      content: [{ type: "text", text: "Vorrede" }, { type: "tool_use", name: "meldung", input: { kurz: "H02: 1 Fz AK9" } }],
+      content: [
+        { type: "thinking", thinking: "", signature: "sig_1" },
+        { type: "text", text: "Vorrede" },
+        { type: "tool_use", name: "meldung", input: { kurz: "H02: 1 Fz AK9" } },
+      ],
       stop_reason: "tool_use", usage: { input_tokens: 1200, output_tokens: 80 },
     }, meld);
     expect(r).toEqual({ toolInput: { kurz: "H02: 1 Fz AK9" }, text: "Vorrede", stopReason: "tool_use", truncated: false, usage: { input_tokens: 1200, output_tokens: 80 } });
     expect(readKiResponse({ content: [{ type: "text", text: "Lage Rot: …" }], stop_reason: "max_tokens" }).truncated).toBe(true);
+    expect(readKiResponse({ content: [{ type: "tool_use", name: "meldung", input: { kurz: "kaputt" } }], stop_reason: "schema_enforcement_failed" }, meld).toolInput).toBeUndefined();
     expect(readKiResponse({ content: [{ type: "tool_use", name: "anderes", input: {} }] }, meld).toolInput).toBeUndefined();
     expect(readKiResponse("Unsinn")).toEqual({ toolInput: undefined, text: "", stopReason: undefined, truncated: false, usage: undefined });
   });
@@ -521,8 +539,10 @@ describe("API-Hilfen", () => {
     expect(parts.instruction).toContain("Antwortformular «meldungen_erkannt»");
   });
   it("Modelle, Kosten, Umfang, Schalter", () => {
-    expect(KI_MODELS.map((m) => m.id)).toEqual(["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"]);
-    expect(estimateKiCost("claude-sonnet-5-5", { input_tokens: 1_000_000, output_tokens: 0 })).toBeCloseTo(2);
+    expect(KI_MODELS.map((m) => m.id)).toEqual(["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"]);
+    expect(estimateKiCost("claude-sonnet-5-6", { input_tokens: 1_000_000, output_tokens: 0 })).toBeCloseTo(2);
+    expect(estimateKiCost("claude-opus-5-5", { input_tokens: 1_000_000, output_tokens: 0 })).toBeCloseTo(4);
+    expect(estimateKiCost("claude-haiku-5-5", { input_tokens: 1_000_000, output_tokens: 1_000_000 })).toBeCloseTo(0.6);
     expect(estimateKiCost("unbekannt", undefined)).toBe(0);
     expect(estimateKiInputUnits(buildHandwritingRequest(PHOTO, ctxOf(ex)))).toBeGreaterThan(1600);
     expect(kiEnabled({ ki: { enabled: true } })).toBe(true);

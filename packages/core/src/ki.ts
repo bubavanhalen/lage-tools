@@ -40,12 +40,16 @@ export type KiContent =
   | { type: "text"; text: string }
   | { type: "image"; source: { type: "base64"; media_type: string; data: string } };
 
-/** Werkzeug für strukturierte Antworten (tool use) */
+/** Werkzeug für strukturierte Antworten (strict tool use) */
 export interface KiTool {
   name: string;
   description: string;
+  strict?: boolean;
   input_schema: Record<string, unknown>;
 }
+
+/** Aufwand für Adaptive Thinking (`output_config.effort`) */
+export type KiEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** Offenlegung: was genau das Gerät verlässt (Anzeige «Wird gesendet») */
 export interface KiDisclosure {
@@ -64,9 +68,11 @@ export interface KiRequest {
   purpose: KiPurpose;
   system: string;
   messages: Array<{ role: "user" | "assistant"; content: KiContent[] }>;
-  /** strukturierte Antwort erzwingen */
+  /** strukturierte Antwort über Werkzeug (`strict: true`, `tool_choice: auto`) */
   tool?: KiTool;
   max_tokens: number;
+  /** Aufwand für Adaptive Thinking (`output_config.effort`) */
+  effort?: KiEffort;
   /** Zusammenfassung für die Anzeige «Wird gesendet»: was genau das Gerät verlässt */
   disclosure: KiDisclosure;
 }
@@ -81,12 +87,22 @@ export interface KiContext {
 // ---------------------------------------------------------------------------------------------
 // Grenzen
 // ---------------------------------------------------------------------------------------------
+/** Obergrenze inkl. Adaptive-Thinking-Tokens (zählen bei Claude 5.5/5.6 zu `max_tokens`) */
 export const KI_MAX_TOKENS: Record<KiPurpose, number> = {
-  handschrift: 2000,
-  meldung: 600,
-  hinweis: 600,
-  lagerot: 700,
-  lagebericht: 1200,
+  handschrift: 8000,
+  meldung: 2048,
+  hinweis: 2048,
+  lagerot: 2048,
+  lagebericht: 4096,
+};
+
+/** Thinking-Aufwand je Zweck (niedrig für schnelle kurze Antworten, mittel für Fotos und Lagebericht) */
+export const KI_EFFORT: Record<KiPurpose, KiEffort> = {
+  handschrift: "medium",
+  meldung: "low",
+  hinweis: "low",
+  lagerot: "low",
+  lagebericht: "medium",
 };
 
 export const KI_LIMITS = {
@@ -134,17 +150,19 @@ export interface KiModel {
   usdPerMOut: number;
 }
 
-/** Preise je Million Einheiten: Richtwerte Stand Oktober 2026 (öffentlich publizierte Listenpreise), ohne Gewähr – massgebend ist die Abrechnung im Anthropic-Konto */
+/** Preise je Million Einheiten: Richtwerte Stand Dezember 2026 (öffentlich publizierte Listenpreise), ohne Gewähr – massgebend ist die Abrechnung im Anthropic-Konto */
 export const KI_MODELS: KiModel[] = [
-  { id: "claude-sonnet-5-5", label: "Standard", hint: "schnell und günstig, liest auch Fotos", usdPerMIn: 2, usdPerMOut: 10 },
-  { id: "claude-opus-5-5", label: "Genauer", hint: "gründlicher, langsamer und teurer", usdPerMIn: 4, usdPerMOut: 20 },
+  { id: "claude-sonnet-5-6", label: "Standard", hint: "schnell und günstig, liest auch Fotos", usdPerMIn: 2, usdPerMOut: 10 },
+  { id: "claude-opus-5-6", label: "Genauer", hint: "gründlicher, langsamer und teurer", usdPerMIn: 4, usdPerMOut: 20 },
   { id: "claude-haiku-5-5", label: "Schneller", hint: "am schnellsten und günstigsten, weniger genau", usdPerMIn: 0.1, usdPerMOut: 0.5 },
 ];
-export const KI_DEFAULT_MODEL = "claude-sonnet-5-5";
+export const KI_DEFAULT_MODEL = "claude-sonnet-5-6";
 
 /** Geschätzte Kosten in USD (Richtwert) aus der Verbrauchsangabe der Antwort */
 export function estimateKiCost(model: string, usage: { input_tokens?: number; output_tokens?: number } | undefined): number {
-  const m = KI_MODELS.find((x) => x.id === model) ?? KI_MODELS[0]!;
+  const m = KI_MODELS.find((x) => x.id === model)
+    ?? KI_MODELS.find((x) => model.startsWith(x.id.replace(/-\d+(?:-\d+)?$/, "-")))
+    ?? KI_MODELS[0]!;
   const i = Math.max(0, usage?.input_tokens ?? 0), o = Math.max(0, usage?.output_tokens ?? 0);
   return (i * m.usdPerMIn + o * m.usdPerMOut) / 1e6;
 }
@@ -166,18 +184,19 @@ export function kiEnabled(ex: Pick<Exercise, "ki"> | undefined): boolean {
 // ---------------------------------------------------------------------------------------------
 // API-Hilfen (rein, ohne Netz)
 // ---------------------------------------------------------------------------------------------
-/** Körper für `POST /v1/messages` (Modell ergänzen; Werkzeug wird erzwungen) */
+/** Körper für `POST /v1/messages` (Modell ergänzen; `tool_choice: auto` + `strict: true`, weil Claude Sonnet/Opus 5.5+ erzwungenes `tool` ablehnen) */
 export function kiApiBody(req: KiRequest, model: string): Record<string, unknown> {
   const body: Record<string, unknown> = { model, max_tokens: req.max_tokens, system: req.system, messages: req.messages };
+  if (req.effort) body.output_config = { effort: req.effort };
   if (req.tool) {
     body.tools = [req.tool];
-    body.tool_choice = { type: "tool", name: req.tool.name };
+    body.tool_choice = { type: "auto" };
   }
   return body;
 }
 
 export interface KiResponseRead {
-  /** Eingabe des erzwungenen Werkzeugs (bei Anfragen mit `tool`) */
+  /** Eingabe des Werkzeugs (bei Anfragen mit `tool`) */
   toolInput?: unknown;
   /** zusammengefügte Textblöcke */
   text: string;
@@ -187,18 +206,19 @@ export interface KiResponseRead {
   usage?: { input_tokens?: number; output_tokens?: number };
 }
 
-/** Antwort der Messages API lesen (Werkzeug-Eingabe bzw. Text) – wirft nie */
+/** Antwort der Messages API lesen (Werkzeug-Eingabe bzw. Text; Thinking-Blöcke werden übersprungen) – wirft nie */
 export function readKiResponse(json: unknown, req?: Pick<KiRequest, "tool">): KiResponseRead {
   const o = isObj(json) ? json : {};
   const content = Array.isArray(o.content) ? o.content : [];
+  const stopReason = typeof o.stop_reason === "string" ? o.stop_reason : undefined;
+  const invalidSchema = stopReason === "schema_enforcement_failed";
   let toolInput: unknown;
   const texts: string[] = [];
   for (const b of content) {
     if (!isObj(b)) continue;
-    if (b.type === "tool_use" && (!req?.tool || b.name === req.tool.name) && toolInput === undefined) toolInput = b.input;
+    if (!invalidSchema && b.type === "tool_use" && (!req?.tool || b.name === req.tool.name) && toolInput === undefined) toolInput = b.input;
     else if (b.type === "text" && typeof b.text === "string") texts.push(b.text);
   }
-  const stopReason = typeof o.stop_reason === "string" ? o.stop_reason : undefined;
   const u = isObj(o.usage) ? o.usage : undefined;
   const usage = u ? { input_tokens: num(u.input_tokens), output_tokens: num(u.output_tokens) } : undefined;
   return { toolInput, text: texts.join("\n").trim(), stopReason, truncated: stopReason === "max_tokens", usage };
@@ -330,6 +350,7 @@ const system = (task: string) => `${BASE_SYSTEM}\n\n${task}`;
 export const KI_TOOL_HANDSCHRIFT: KiTool = {
   name: "meldungen_erkannt",
   description: "Gibt die auf dem Foto gelesenen Meldungen zurück, eine pro Eintrag.",
+  strict: true,
   input_schema: {
     type: "object",
     properties: {
@@ -345,17 +366,20 @@ export const KI_TOOL_HANDSCHRIFT: KiTool = {
             unsicher: { type: "array", items: { type: "string" }, description: "unsichere oder unleserliche Teile" },
           },
           required: ["text"],
+          additionalProperties: false,
         },
       },
       hinweis: { type: "string", description: "kurzer Hinweis zum Foto, z. B. «unterer Teil unscharf»" },
     },
     required: ["zeilen"],
+    additionalProperties: false,
   },
 };
 
 export const KI_TOOL_MELDUNG: KiTool = {
   name: "meldung",
   description: "Gibt die Meldung als eine Zeile Kurzschrift des Lagejournals zurück.",
+  strict: true,
   input_schema: {
     type: "object",
     properties: {
@@ -364,6 +388,7 @@ export const KI_TOOL_MELDUNG: KiTool = {
       unsicher: { type: "array", items: { type: "string" }, description: "was fehlt oder unklar ist" },
     },
     required: ["kurz", "begruendung", "unsicher"],
+    additionalProperties: false,
   },
 };
 
@@ -525,6 +550,7 @@ function finish(purpose: KiPurpose, sys: string, content: KiContent[], disclosur
     system: sys,
     messages: [{ role: "user", content }],
     max_tokens: KI_MAX_TOKENS[purpose],
+    effort: KI_EFFORT[purpose],
     disclosure: { ...disclosure, chars: textChars(sys, content) },
   };
   if (tool) req.tool = tool;
